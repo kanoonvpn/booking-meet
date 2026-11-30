@@ -664,6 +664,9 @@
         <label>ชื่อผู้จอง</label>
         <input type="text" id="fName" placeholder="เช่น ทีม Marketing - แนน">
 
+        <label>Discord ของผู้จอง (ไว้แท็กเตือนก่อนนัด)</label>
+        <input type="text" id="fDiscord" placeholder="Discord User ID (ตัวเลข 17-20 หลัก) เพื่อให้แท็กได้ หรือชื่อ Discord">
+
         <label>ทีม/แผนก</label>
         <input type="text" id="fTeam" placeholder="เช่น Marketing, Product, QA">
 
@@ -771,22 +774,25 @@
 // ไปแก้รหัสผ่านจริงได้ที่ node "Check Password" ใน n8n workflow "Dev Sync - Data API"
 
 // ใส่ URL ของ n8n Webhook สำหรับแจ้งเตือน Discord เมื่อมีการจองใหม่ (ดูวิธีตั้งค่าด้านล่างของแชท)
-const N8N_NEW_BOOKING_WEBHOOK = "https://n8n-external.exservice.io/webhook/new-booking";
-const N8N_CANCEL_BOOKING_WEBHOOK = "https://n8n-external.exservice.io/webhook/cancel-booking";
+const N8N_NEW_BOOKING_WEBHOOK = "https://n8n-external.exservice.io/webhook/new-booking-notion";
+const N8N_CANCEL_BOOKING_WEBHOOK = "https://n8n-external.exservice.io/webhook/cancel-booking-notion";
 
 // ===== ใหม่: n8n Data API — ใช้แทน window.storage เพราะ window.storage ใช้ได้แค่ใน Claude Artifacts เท่านั้น =====
 // เว็บที่ deploy จริง (Vercel ฯลฯ) ต้องมี backend จริงถึงจะให้ทุกคนเห็นข้อมูลชุดเดียวกันได้
-const N8N_GET_DATA_WEBHOOK = "https://n8n-external.exservice.io/webhook/get-data"; // GET: คืน {bookings, closedDays, closedSlots}
-const N8N_TOGGLE_DAY_WEBHOOK = "https://n8n-external.exservice.io/webhook/toggle-day"; // POST: {person,date,closed,reason}
-const N8N_TOGGLE_SLOT_WEBHOOK = "https://n8n-external.exservice.io/webhook/toggle-slot"; // POST: {person,date,time,closed}
-const N8N_VERIFY_PASSWORD_WEBHOOK = "https://n8n-external.exservice.io/webhook/verify-password"; // POST: {password} -> {ok:true/false}
+const N8N_GET_DATA_WEBHOOK = "https://n8n-external.exservice.io/webhook/get-data-notion"; // GET: คืน {bookings, closedDays, closedSlots}
+const N8N_TOGGLE_DAY_WEBHOOK = "https://n8n-external.exservice.io/webhook/toggle-day-notion"; // POST: {person,date,closed,reason}
+const N8N_TOGGLE_SLOT_WEBHOOK = "https://n8n-external.exservice.io/webhook/toggle-slot-notion"; // POST: {person,date,time,closed}
+const N8N_VERIFY_PASSWORD_WEBHOOK = "https://n8n-external.exservice.io/webhook/verify-password-notion"; // POST: {password} -> {ok:true/false}
 
 // รายชื่อคนที่เปิดให้จอง แต่ละคนมีตารางเวลา (การจอง/ปิดรับจอง) แยกจากกันอิสระ
 // เพิ่ม/ลบคนได้ตรงนี้ — id ห้ามซ้ำ ห้ามมีช่องว่าง ใช้เป็น key เก็บข้อมูล
 const PEOPLE = [
-  { id: "tle", name: "Tle" },
-  { id: "kanoon", name: "Kanoon" }
+  { id: "kanoon", name: "Kanoon" },
+  { id: "tle", name: "Tle" }
 ];
+// ตัวเลือกพิเศษในหน้าจอง: จองพร้อมกันทุกคน (สร้างการจอง 1 รายการต่อคน เวลาเดียวกัน)
+const BOTH_ID = "both";
+function targetsOf(sel){ return sel === BOTH_ID ? PEOPLE.map(p=>p.id) : [sel]; }
 
 // ตารางเวลาที่เปิดจองแยกตามวันในสัปดาห์ (1 ชม./ช่อง, เว้นพักเที่ยง 12:00-13:00 เสมอ)
 // ค่าคือ "เวลาเริ่ม" ของแต่ละช่อง (จบอัตโนมัติ +1 ชม.)
@@ -820,6 +826,7 @@ let selectedPerson = PEOPLE[0].id;   // คนที่กำลังเลื�
 let settingsPerson = PEOPLE[0].id;   // คนที่กำลังตั้งค่าในหน้า Settings
 
 function personName(id){
+  if(id === BOTH_ID) return PEOPLE.map(p=>p.name).join(' + ');
   const p = PEOPLE.find(p=>p.id===id);
   return p ? p.name : id;
 }
@@ -953,9 +960,14 @@ function renderSlotGrid(){
     return;
   }
 
-  const closedReason = dateVal ? personClosedDays(selectedPerson)[dateVal] : undefined;
-  if(dateVal && closedReason !== undefined){
-    grid.innerHTML = `<div style="grid-column:1/-1; font-family:var(--mono); font-size:12px; color:var(--coral); padding:6px 2px;">${personName(selectedPerson)} ปิดรับจองวันนี้${closedReason ? ': '+escapeHtml(closedReason) : ''}</div>`;
+  const targets = targetsOf(selectedPerson);
+  const closedList = dateVal ? targets.filter(id=>personClosedDays(id).hasOwnProperty(dateVal)) : [];
+  if(dateVal && closedList.length){
+    const msg = closedList.map(id=>{
+      const r = personClosedDays(id)[dateVal];
+      return personName(id) + ' ปิดรับจองวันนี้' + (r ? ': '+escapeHtml(r) : '');
+    }).join(' · ');
+    grid.innerHTML = `<div style="grid-column:1/-1; font-family:var(--mono); font-size:12px; color:var(--coral); padding:6px 2px;">${msg}</div>`;
     return;
   }
 
@@ -964,12 +976,12 @@ function renderSlotGrid(){
     btn.type = 'button';
     btn.className = 'slot-btn';
     btn.textContent = slotLabel(t);
-    const taken = dateVal && bookings.some(b=>b.person===selectedPerson && b.date===dateVal && b.time===t && b.status!=='cancelled');
-    const slotClosedMap = personClosedSlots(selectedPerson)[dateVal];
-    const slotClosed = dateVal && slotClosedMap && slotClosedMap[t];
+    const taken = dateVal && targets.some(id=>bookings.some(b=>b.person===id && b.date===dateVal && b.time===t && b.status!=='cancelled'));
+    const slotClosed = dateVal && targets.some(id=>{ const m = personClosedSlots(id)[dateVal]; return m && m[t]; });
     if(!dateVal || taken || slotClosed){
       btn.disabled = true;
       if(slotClosed && !taken) btn.title = 'ช่วงเวลานี้ปิดรับจอง';
+      else if(taken && targets.length>1) btn.title = 'มีคนจองไปแล้ว (อย่างน้อย 1 คน)';
     }else{
       btn.onclick = ()=>{
         document.querySelectorAll('.slot-btn').forEach(b=>b.classList.remove('selected'));
@@ -985,6 +997,7 @@ function submitBooking(){
   const person = selectedPerson;
   const name = document.getElementById('fName').value.trim();
   const team = document.getElementById('fTeam').value.trim();
+  const bookerDiscord = document.getElementById('fDiscord').value.trim();
   const topic = document.getElementById('fTopic').value.trim();
   const date = document.getElementById('fDate').value;
 
@@ -992,12 +1005,13 @@ function submitBooking(){
     showToast('กรอกข้อมูลให้ครบ และเลือกเวลาด้วยนะ', true);
     return;
   }
-  if(personClosedDays(person).hasOwnProperty(date)){
-    showToast(personName(person) + ' ปิดรับจองวันนี้', true);
+  const closedNow = targetsOf(person).find(id=>personClosedDays(id).hasOwnProperty(date));
+  if(closedNow){
+    showToast(personName(closedNow) + ' ปิดรับจองวันนี้', true);
     return;
   }
 
-  openConfirmModal({ person, name, team, topic, date, time: selectedSlot });
+  openConfirmModal({ person, name, team, bookerDiscord, topic, date, time: selectedSlot });
 }
 
 function openConfirmModal(draft){
@@ -1006,6 +1020,7 @@ function openConfirmModal(draft){
     <div class="confirm-row"><span>นัดกับ</span><b>${escapeHtml(personName(draft.person))}</b></div>
     <div class="confirm-row"><span>ผู้จอง</span><b>${escapeHtml(draft.name)}</b></div>
     <div class="confirm-row"><span>ทีม/แผนก</span><b>${escapeHtml(draft.team || '—')}</b></div>
+    <div class="confirm-row"><span>Discord ผู้จอง</span><b>${escapeHtml(draft.bookerDiscord || '— (ไม่ได้ระบุ จะไม่แท็กเตือน)')}</b></div>
     <div class="confirm-row"><span>หัวข้อ</span><b>${escapeHtml(draft.topic)}</b></div>
     <div class="confirm-row"><span>วันที่</span><b>${draft.date}</b></div>
     <div class="confirm-row"><span>เวลา</span><b>${slotLabel(draft.time)}</b></div>
@@ -1019,58 +1034,77 @@ function closeConfirmModal(){
 
 async function confirmBooking(){
   if(!pendingBooking) return;
-  const { person, name, team, topic, date, time } = pendingBooking;
+  const { person, name, team, bookerDiscord, topic, date, time } = pendingBooking;
   setBookingModalLoading(true, 'กำลังตรวจสอบคิว...');
 
   // race-check again before saving
   await loadData();
-  if(personClosedDays(person).hasOwnProperty(date)){
-    setBookingModalLoading(false);
-    closeConfirmModal();
-    showToast(personName(person) + ' เพิ่งถูกปิดรับจองวันนี้', true);
-    renderSlotGrid();
-    renderCalendar();
-    return;
-  }
-  const closedSlotMap = personClosedSlots(person)[date];
-  if(closedSlotMap && closedSlotMap[time]){
-    setBookingModalLoading(false);
-    closeConfirmModal();
-    showToast('ช่วงเวลานี้เพิ่งถูกปิดรับจอง ลองเลือกใหม่', true);
-    renderSlotGrid();
-    renderCalendar();
-    return;
-  }
-  if(bookings.some(b=>b.person===person && b.date===date && b.time===time && b.status!=='cancelled')){
-    setBookingModalLoading(false);
-    closeConfirmModal();
-    showToast('ช่วงเวลานี้เพิ่งถูกจองไปแล้ว ลองเลือกใหม่', true);
-    renderSlotGrid();
-    renderCalendar();
-    return;
+  const targets = targetsOf(person);
+  for(const id of targets){
+    if(personClosedDays(id).hasOwnProperty(date)){
+      setBookingModalLoading(false);
+      closeConfirmModal();
+      showToast(personName(id) + ' เพิ่งถูกปิดรับจองวันนี้', true);
+      renderSlotGrid();
+      renderCalendar();
+      return;
+    }
+    const closedSlotMap = personClosedSlots(id)[date];
+    if(closedSlotMap && closedSlotMap[time]){
+      setBookingModalLoading(false);
+      closeConfirmModal();
+      showToast('ช่วงเวลานี้เพิ่งถูกปิดรับจอง ลองเลือกใหม่', true);
+      renderSlotGrid();
+      renderCalendar();
+      return;
+    }
+    if(bookings.some(b=>b.person===id && b.date===date && b.time===time && b.status!=='cancelled')){
+      setBookingModalLoading(false);
+      closeConfirmModal();
+      showToast('ช่วงเวลานี้เพิ่งถูกจองไปแล้ว ลองเลือกใหม่', true);
+      renderSlotGrid();
+      renderCalendar();
+      return;
+    }
   }
 
-  const booking = {
-    id: 'bk_' + Date.now() + '_' + Math.random().toString(36).slice(2,7),
-    person, name, team, topic, date, time,
+  // สร้างการจอง 1 รายการต่อคน (เลือก "ทั้งสองคน" = 2 รายการ เวลาเดียวกัน)
+  const stamp = Date.now();
+  const created = targets.map((id, i)=>({
+    id: 'bk_' + stamp + '_' + Math.random().toString(36).slice(2,7) + (targets.length>1 ? '_' + id : ''),
+    person: id, name, team, bookerDiscord: bookerDiscord || '', topic, date, time,
     status: 'confirmed',
     createdAt: new Date().toISOString()
-  };
+  }));
 
-  // บันทึกจริงผ่าน n8n (n8n จะเขียนลง Google Sheets ให้) — รอผลก่อนถึงจะถือว่าสำเร็จ
+  // บันทึกจริงผ่าน n8n — รอผลก่อนถึงจะถือว่าสำเร็จ
   setBookingModalLoading(true, 'กำลังบันทึก...');
-  bookings.push(booking); // optimistic update ให้ UI ตอบสนองไว
+  const saved = [];
   try{
-    console.log('[n8n] sending new-booking webhook to:', N8N_NEW_BOOKING_WEBHOOK, booking);
-    await persistNewBooking(booking);
+    for(const booking of created){
+      bookings.push(booking); // optimistic update
+      try{
+        console.log('[n8n] sending new-booking webhook to:', N8N_NEW_BOOKING_WEBHOOK, booking);
+        await persistNewBooking(booking);
+        saved.push(booking);
+      }catch(e){
+        bookings.pop(); // rollback เฉพาะรายการที่พลาด
+        throw e;
+      }
+    }
   }catch(e){
     console.error('[n8n] บันทึกการจองไม่สำเร็จ:', e);
-    bookings.pop(); // rollback
     setBookingModalLoading(false);
-    showToast('บันทึกการจองไม่สำเร็จ กรุณาลองใหม่ (เช็คการเชื่อมต่อ n8n)', true);
+    if(saved.length){
+      // บางคนจองสำเร็จไปแล้ว ปิด popup เพื่อไม่ให้กดซ้ำจนจองซ้ำ
+      closeConfirmModal();
+      showToast('จองสำเร็จแค่ ' + saved.map(b=>personName(b.person)).join(', ') + ' — ส่วนที่เหลือไม่สำเร็จ กรุณาจองคนที่เหลือใหม่', true);
+    }else{
+      showToast('บันทึกการจองไม่สำเร็จ กรุณาลองใหม่ (เช็คการเชื่อมต่อ n8n)', true);
+    }
     renderSlotGrid();
     renderCalendar();
-    return; // เปิด popup ค้างไว้ ให้กดยืนยันใหม่ได้เลยโดยไม่ต้องกรอกฟอร์มซ้ำ
+    return; // ถ้าไม่มีใครสำเร็จ popup ค้างไว้ ให้กดยืนยันใหม่ได้
   }
 
   setBookingModalLoading(false);
@@ -1078,6 +1112,7 @@ async function confirmBooking(){
   showToast('จองสำเร็จกับ ' + personName(person) + ': ' + date + ' เวลา ' + slotLabel(time));
   document.getElementById('fName').value='';
   document.getElementById('fTeam').value='';
+  document.getElementById('fDiscord').value='';
   document.getElementById('fTopic').value='';
   renderSlotGrid();
   renderCalendar();
@@ -1214,15 +1249,19 @@ function renderCalendar(){
     const iso = toISO(cursor);
     const inMonth = cursor.getMonth() === calMonth;
     const isToday = iso === todayIso;
-    const closedReason = personClosedDays(selectedPerson)[iso];
-    const dayBookings = bookings.filter(b=>b.person===selectedPerson && b.date===iso && b.status!=='cancelled').sort((a,b)=> a.time < b.time ? -1 : 1);
+    const calTargets = targetsOf(selectedPerson);
+    const multi = calTargets.length > 1;
+    const dayBookings = bookings.filter(b=>calTargets.includes(b.person) && b.date===iso && b.status!=='cancelled').sort((a,b)=> a.time < b.time ? -1 : (a.time > b.time ? 1 : 0));
 
     let chipsHtml = '';
-    if(closedReason !== undefined){
-      chipsHtml += `<div class="day-chip closed-chip">ปิดรับจอง${closedReason ? ': '+escapeHtml(closedReason) : ''}</div>`;
-    }
+    calTargets.forEach(id=>{
+      const closedReason = personClosedDays(id)[iso];
+      if(closedReason !== undefined){
+        chipsHtml += `<div class="day-chip closed-chip">${multi ? escapeHtml(personName(id)) + ' ' : ''}ปิดรับจอง${closedReason ? ': '+escapeHtml(closedReason) : ''}</div>`;
+      }
+    });
     dayBookings.forEach(b=>{
-      chipsHtml += `<div class="day-chip" onclick="openCancelModal('${b.id}')" title="${escapeHtml(b.name)} — ${escapeHtml(b.topic)} (คลิกเพื่อยกเลิก)">${b.time} ${escapeHtml(b.name)}</div>`;
+      chipsHtml += `<div class="day-chip" onclick="openCancelModal('${b.id}')" title="${escapeHtml(personName(b.person))} · ${escapeHtml(b.name)} — ${escapeHtml(b.topic)} (คลิกเพื่อยกเลิก)">${b.time} ${multi ? escapeHtml(personName(b.person)) + ' · ' : ''}${escapeHtml(b.name)}</div>`;
     });
 
     const dateLabel = (!inMonth || cursor.getDate()===1)
@@ -1488,7 +1527,8 @@ async function toggleSlotInModal(el){
 /* ======================= INIT ======================= */
 function populatePersonSelects(){
   const opts = PEOPLE.map(p=>`<option value="${p.id}">${escapeHtml(p.name)}</option>`).join('');
-  document.getElementById('fPerson').innerHTML = opts;
+  const bookOpts = opts + `<option value="${BOTH_ID}">${escapeHtml(personName(BOTH_ID))} (พร้อมกัน)</option>`;
+  document.getElementById('fPerson').innerHTML = bookOpts;
   document.getElementById('fPerson').value = selectedPerson;
   document.getElementById('settingsPersonSelect').innerHTML = opts;
   document.getElementById('settingsPersonSelect').value = settingsPerson;
