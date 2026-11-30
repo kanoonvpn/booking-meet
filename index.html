@@ -664,9 +664,6 @@
         <label>ชื่อผู้จอง</label>
         <input type="text" id="fName" placeholder="เช่น ทีม Marketing - แนน">
 
-        <label>Discord ของผู้จอง (ไว้แท็กเตือนก่อนนัด)</label>
-        <input type="text" id="fDiscord" placeholder="Discord User ID (ตัวเลข 17-20 หลัก) เพื่อให้แท็กได้ หรือชื่อ Discord">
-
         <label>ทีม/แผนก</label>
         <input type="text" id="fTeam" placeholder="เช่น Marketing, Product, QA">
 
@@ -997,7 +994,7 @@ function submitBooking(){
   const person = selectedPerson;
   const name = document.getElementById('fName').value.trim();
   const team = document.getElementById('fTeam').value.trim();
-  const bookerDiscord = document.getElementById('fDiscord').value.trim();
+  const bookerDiscord = '';
   const topic = document.getElementById('fTopic').value.trim();
   const date = document.getElementById('fDate').value;
 
@@ -1020,7 +1017,6 @@ function openConfirmModal(draft){
     <div class="confirm-row"><span>นัดกับ</span><b>${escapeHtml(personName(draft.person))}</b></div>
     <div class="confirm-row"><span>ผู้จอง</span><b>${escapeHtml(draft.name)}</b></div>
     <div class="confirm-row"><span>ทีม/แผนก</span><b>${escapeHtml(draft.team || '—')}</b></div>
-    <div class="confirm-row"><span>Discord ผู้จอง</span><b>${escapeHtml(draft.bookerDiscord || '— (ไม่ได้ระบุ จะไม่แท็กเตือน)')}</b></div>
     <div class="confirm-row"><span>หัวข้อ</span><b>${escapeHtml(draft.topic)}</b></div>
     <div class="confirm-row"><span>วันที่</span><b>${draft.date}</b></div>
     <div class="confirm-row"><span>เวลา</span><b>${slotLabel(draft.time)}</b></div>
@@ -1112,7 +1108,6 @@ async function confirmBooking(){
   showToast('จองสำเร็จกับ ' + personName(person) + ': ' + date + ' เวลา ' + slotLabel(time));
   document.getElementById('fName').value='';
   document.getElementById('fTeam').value='';
-  document.getElementById('fDiscord').value='';
   document.getElementById('fTopic').value='';
   renderSlotGrid();
   renderCalendar();
