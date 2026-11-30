@@ -1077,11 +1077,15 @@ async function confirmBooking(){
   setBookingModalLoading(true, 'กำลังบันทึก...');
   const saved = [];
   try{
-    for(const booking of created){
+    for(let bi=0; bi<created.length; bi++){
+      const booking = created[bi];
       bookings.push(booking); // optimistic update
       try{
-        console.log('[n8n] sending new-booking webhook to:', N8N_NEW_BOOKING_WEBHOOK, booking);
-        await persistNewBooking(booking);
+        // จองคู่: รายการแรกส่งแจ้งเตือน Discord ข้อความเดียวแท็กทั้งคู่ รายการหลัง silent (บันทึกอย่างเดียว)
+        const payload = {...booking};
+        if(created.length > 1){ if(bi===0) payload.partner = created[1].person; else payload.silent = true; }
+        console.log('[n8n] sending new-booking webhook to:', N8N_NEW_BOOKING_WEBHOOK, payload);
+        await persistNewBooking(payload);
         saved.push(booking);
       }catch(e){
         bookings.pop(); // rollback เฉพาะรายการที่พลาด
@@ -1115,11 +1119,12 @@ async function confirmBooking(){
 
 /* ======================= CANCEL BOOKING ======================= */
 function openCancelModal(bookingId){
-  const b = bookings.find(x=>x.id===bookingId);
-  if(!b || b.status==='cancelled') return;
-  pendingCancelId = bookingId;
+  const bs = String(bookingId).split(',').map(id=>bookings.find(x=>x.id===id)).filter(x=>x && x.status!=='cancelled');
+  const b = bs[0];
+  if(!b) return;
+  pendingCancelId = bs.map(x=>x.id).join(',');
   document.getElementById('cancelSummary').innerHTML = `
-    <div class="confirm-row"><span>นัดกับ</span><b>${escapeHtml(personName(b.person))}</b></div>
+    <div class="confirm-row"><span>นัดกับ</span><b>${escapeHtml(bs.map(x=>personName(x.person)).join(' + '))}</b></div>
     <div class="confirm-row"><span>ผู้จอง</span><b>${escapeHtml(b.name)}</b></div>
     <div class="confirm-row"><span>ทีม/แผนก</span><b>${escapeHtml(b.team || '—')}</b></div>
     <div class="confirm-row"><span>หัวข้อ</span><b>${escapeHtml(b.topic)}</b></div>
@@ -1146,13 +1151,13 @@ async function confirmCancel(){
     showToast('กรุณาใส่เหตุผลที่ยกเลิก', true);
     return;
   }
-  const bookingId = pendingCancelId;
+  const ids = pendingCancelId.split(',');
   setCancelModalLoading(true, 'กำลังตรวจสอบ...');
 
   // reload fresh data in case someone else changed it
   await loadData();
-  const b = bookings.find(x=>x.id===bookingId);
-  if(!b || b.status==='cancelled'){
+  const bs = ids.map(id=>bookings.find(x=>x.id===id)).filter(x=>x && x.status!=='cancelled');
+  if(!bs.length){
     setCancelModalLoading(false);
     closeCancelModal();
     showToast('รายการนี้ถูกยกเลิกไปแล้ว', true);
@@ -1160,19 +1165,24 @@ async function confirmCancel(){
     renderSlotGrid();
     return;
   }
-  b.status = 'cancelled';
-  b.cancelReason = reason;
-  b.cancelledAt = new Date().toISOString();
+  const cancelledAt = new Date().toISOString();
+  bs.forEach(b=>{ b.status = 'cancelled'; b.cancelReason = reason; b.cancelledAt = cancelledAt; });
 
   setCancelModalLoading(true, 'กำลังยกเลิก...');
+  const done = [];
   try{
-    console.log('[n8n] sending cancel-booking webhook to:', N8N_CANCEL_BOOKING_WEBHOOK, b);
-    await persistCancelBooking(b);
+    for(let i=0; i<bs.length; i++){
+      const b = bs[i];
+      // ยกเลิกคู่: รายการแรกส่งแจ้งเตือน Discord ข้อความเดียวแท็กทั้งคู่ รายการหลัง silent
+      const payload = {...b};
+      if(bs.length > 1){ if(i===0) payload.partner = bs[1].person; else payload.silent = true; }
+      console.log('[n8n] sending cancel-booking webhook to:', N8N_CANCEL_BOOKING_WEBHOOK, payload);
+      await persistCancelBooking(payload);
+      done.push(b);
+    }
   }catch(e){
     console.error('[n8n] ยกเลิกการจองไม่สำเร็จ:', e);
-    b.status = 'confirmed'; // rollback
-    delete b.cancelReason;
-    delete b.cancelledAt;
+    bs.filter(b=>!done.includes(b)).forEach(b=>{ b.status = 'confirmed'; delete b.cancelReason; delete b.cancelledAt; }); // rollback เฉพาะที่พลาด
     setCancelModalLoading(false);
     showToast('ยกเลิกไม่สำเร็จ กรุณาลองใหม่ (เช็คการเชื่อมต่อ n8n)', true);
     renderCalendar();
@@ -1182,7 +1192,7 @@ async function confirmCancel(){
 
   setCancelModalLoading(false);
   closeCancelModal();
-  showToast('ยกเลิกการจองแล้ว: ' + b.date + ' เวลา ' + slotLabel(b.time));
+  showToast('ยกเลิกการจองแล้ว: ' + bs[0].date + ' เวลา ' + slotLabel(bs[0].time));
   renderCalendar();
   renderSlotGrid();
 }
@@ -1255,8 +1265,16 @@ function renderCalendar(){
         chipsHtml += `<div class="day-chip closed-chip">${multi ? escapeHtml(personName(id)) + ' ' : ''}ปิดรับจอง${closedReason ? ': '+escapeHtml(closedReason) : ''}</div>`;
       }
     });
+    // รวมคิวจองคู่ (คนละที่ปรึกษา เวลา/ผู้จอง/หัวข้อเดียวกัน) เป็นชิปเดียว
+    const groups = [];
     dayBookings.forEach(b=>{
-      chipsHtml += `<div class="day-chip" onclick="openCancelModal('${b.id}')" title="${escapeHtml(personName(b.person))} · ${escapeHtml(b.name)} — ${escapeHtml(b.topic)} (คลิกเพื่อยกเลิก)">${b.time} ${multi ? escapeHtml(personName(b.person)) + ' · ' : ''}${escapeHtml(b.name)}</div>`;
+      const g = multi ? groups.find(x=>x.time===b.time && x.name===b.name && x.team===b.team && x.topic===b.topic && !x.items.some(i=>i.person===b.person)) : null;
+      if(g) g.items.push(b);
+      else groups.push({ time:b.time, name:b.name, team:b.team, topic:b.topic, items:[b] });
+    });
+    groups.forEach(g=>{
+      const label = g.items.map(i=>personName(i.person)).join(' + ');
+      chipsHtml += `<div class="day-chip" onclick="openCancelModal('${g.items.map(i=>i.id).join(',')}')" title="${escapeHtml(label)} · ${escapeHtml(g.name)} — ${escapeHtml(g.topic)} (คลิกเพื่อยกเลิก)">${g.time} ${multi ? escapeHtml(label) + ' · ' : ''}${escapeHtml(g.name)}</div>`;
     });
 
     const dateLabel = (!inMonth || cursor.getDate()===1)
